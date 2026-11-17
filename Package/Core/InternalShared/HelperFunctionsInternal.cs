@@ -260,19 +260,34 @@ namespace Proto.Promises
             Action<UnhandledException> handler = Promise.Config.UncaughtRejectionHandler;
             if (handler != null)
             {
-                handler.Invoke(exception);
+                try
+                {
+                    handler.Invoke(exception);
+                }
+                catch (Exception e)
+                {
+                    // The handler is called from the library's code (e.g. while a promise is completing), so its exception must not escape into it.
+                    // Instead, we report it the same way as if there was no handler.
+                    PostThrow(state => ((System.Runtime.ExceptionServices.ExceptionDispatchInfo) state).Throw(),
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e));
+                }
                 return;
             }
 
-            // Otherwise, throw it in the ForegroundContext if it exists, or background if it doesn't.
+            PostThrow(e => { throw (UnhandledException) e; }, exception);
+        }
+
+        // Throws the exception in the ForegroundContext if it exists, or background if it doesn't.
+        private static void PostThrow(SendOrPostCallback throwCallback, object exception)
+        {
             SynchronizationContext synchronizationContext = Promise.Config.ForegroundContext ?? Promise.Config.BackgroundContext;
             if (synchronizationContext != null)
             {
-                synchronizationContext.Post(e => { throw (UnhandledException) e; }, exception);
+                synchronizationContext.Post(throwCallback, exception);
             }
             else
             {
-                ThreadPool.QueueUserWorkItem(e => { throw (UnhandledException) e; }, exception);
+                ThreadPool.QueueUserWorkItem(throwCallback.Invoke, exception);
             }
         }
 

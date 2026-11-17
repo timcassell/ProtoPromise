@@ -109,7 +109,9 @@ namespace Proto.Promises
             /// Uncaught rejections get routed through this delegate.
             /// </summary>
             /// <remarks>
-            /// This must be set to a non-null delegate, otherwise uncaught rejections will be thrown in the <see cref="ForegroundContext"/> or <see cref="BackgroundContext"/>.
+            /// This must be set to a non-null delegate, otherwise uncaught rejections will be thrown in the <see cref="ForegroundContext"/> or <see cref="BackgroundContext"/>,
+            /// or on the thread pool if neither is set.
+            /// If the delegate throws, its exception is thrown the same way.
             /// </remarks>
             public static Action<UnhandledException> UncaughtRejectionHandler
             {
