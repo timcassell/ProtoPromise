@@ -225,7 +225,16 @@ namespace Proto.Promises
                     ++cancelRef._internalRetainCounter; // Add an extra internal retain for the timer disposal.
                     using (SuppressExecutionContextFlow())
                     {
-                        cancelRef._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<CancelationRef>().CancelUnsafe(), cancelRef, delay, Timeout.InfiniteTimeSpan);
+                        try
+                        {
+                            cancelRef._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<CancelationRef>().CancelUnsafe(), cancelRef, delay, Timeout.InfiniteTimeSpan);
+                        }
+                        catch
+                        {
+                            // The timer factory is the user's code. The source is not returned to the user, so we discard it.
+                            Discard(cancelRef);
+                            throw;
+                        }
                         if (cancelRef._timer == default)
                         {
                             Discard(cancelRef);
@@ -322,6 +331,8 @@ namespace Proto.Promises
                 // In order to prevent a deadlock, we exit the lock before changing the timer,
                 // because there is a chance that a custom timer factory could invoke the callback synchronously.
                 // The ChangingTimer flag ensures that the timer will not be disposed on another thread while we are changing it.
+                // The timer factory and the timer are the user's code, so if they throw, we undo the change before the exception is rethrown to the caller.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo exception = null;
                 if (timer._timerSource == null)
                 {
                     ++_internalRetainCounter; // Add an extra internal retain for the timer disposal.
@@ -330,17 +341,38 @@ namespace Proto.Promises
                     // There is no existing timer, create a new default timer.
                     using (SuppressExecutionContextFlow())
                     {
-                        timer = Promise.Config.DefaultTimerFactory.CreateTimer(obj => obj.UnsafeAs<CancelationRef>().CancelUnsafe(), this, delay, Timeout.InfiniteTimeSpan);
+                        try
+                        {
+                            timer = Promise.Config.DefaultTimerFactory.CreateTimer(obj => obj.UnsafeAs<CancelationRef>().CancelUnsafe(), this, delay, Timeout.InfiniteTimeSpan);
+                        }
+                        catch (Exception e)
+                        {
+                            exception = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                        }
                     }
 
                     _smallFields._locker.Enter();
+                    if (exception != null)
+                    {
+                        // Remove the ChangingTimer flag, and release the retain for the timer that wasn't created.
+                        _states &= ~States.ChangingTimer;
+                        MaybeResetAndRepoolAlreadyLocked();
+                        exception.Throw();
+                    }
                     _timer = timer;
                 }
                 else
                 {
                     _smallFields._locker.Exit();
 
-                    timer.Change(delay, Timeout.InfiniteTimeSpan);
+                    try
+                    {
+                        timer.Change(delay, Timeout.InfiniteTimeSpan);
+                    }
+                    catch (Exception e)
+                    {
+                        exception = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e);
+                    }
 
                     _smallFields._locker.Enter();
                 }
@@ -355,6 +387,7 @@ namespace Proto.Promises
                 {
                     DisposeTimer(timer);
                 }
+                exception?.Throw();
             }
 
             [MethodImpl(InlineOption)]
@@ -696,17 +729,42 @@ namespace Proto.Promises
 
             private void DisposeTimer(Timers.Timer timer)
             {
-                var timerDisposePromise = timer.DisposeAsync();
-                if (timerDisposePromise._ref?.State != Promise.State.Pending)
+                // The timer is the user's code, called from the library's code (e.g. while the source is disposed), so its exception must not escape into it.
+                // Instead, we report it, and release the timer as if it was disposed.
+                Promise timerDisposePromise;
+                try
                 {
-                    _timer = default;
+                    timerDisposePromise = timer.DisposeAsync();
+                }
+                catch (Exception e)
+                {
+                    ReleaseTimerAndReport(e);
+                    return;
+                }
+
+                try
+                {
+                    if (timerDisposePromise._ref?.State == Promise.State.Pending)
+                    {
+                        timerDisposePromise._ref.HookupExistingWaiter(timerDisposePromise._id, this);
+                        return;
+                    }
                     timerDisposePromise._ref?.MaybeMarkAwaitedAndDispose(timerDisposePromise._id);
-                    MaybeResetAndRepool();
                 }
-                else
+                catch (InvalidOperationException)
                 {
-                    timerDisposePromise._ref.HookupExistingWaiter(timerDisposePromise._id, this);
+                    ReleaseTimerAndReport(new InvalidReturnException("Timer.DisposeAsync() returned an invalid Promise.", string.Empty));
+                    return;
                 }
+                _timer = default;
+                MaybeResetAndRepool();
+            }
+
+            private void ReleaseTimerAndReport(Exception exception)
+            {
+                _timer = default;
+                ReportRejection(exception, this);
+                MaybeResetAndRepool();
             }
 
             internal override void Handle(PromiseRefBase handler, Promise.State state)

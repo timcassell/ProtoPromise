@@ -121,7 +121,16 @@ namespace Proto.Promises
                     // IMPORTANT - must hookup callback after promise is fully setup.
                     using (SuppressExecutionContextFlow())
                     {
-                        promise._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<WaitAsyncWithTimeoutPromise<TResult>>().OnTimerCallback(), promise, timeout, Timeout.InfiniteTimeSpan);
+                        try
+                        {
+                            promise._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<WaitAsyncWithTimeoutPromise<TResult>>().OnTimerCallback(), promise, timeout, Timeout.InfiniteTimeSpan);
+                        }
+                        catch
+                        {
+                            // The timer factory is the user's code. The promise is not returned to the user, so we discard it.
+                            Discard(promise);
+                            throw;
+                        }
                         if (promise._timer == default)
                         {
                             Discard(promise);
@@ -274,7 +283,16 @@ namespace Proto.Promises
                     // IMPORTANT - must hookup callbacks after promise is fully setup.
                     using (SuppressExecutionContextFlow())
                     {
-                        promise._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<WaitAsyncWithTimeoutAndCancelationPromise<TResult>>().OnTimerCallback(), promise, timeout, Timeout.InfiniteTimeSpan);
+                        try
+                        {
+                            promise._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<WaitAsyncWithTimeoutAndCancelationPromise<TResult>>().OnTimerCallback(), promise, timeout, Timeout.InfiniteTimeSpan);
+                        }
+                        catch
+                        {
+                            // The timer factory is the user's code. The promise is not returned to the user, so we discard it.
+                            Discard(promise);
+                            throw;
+                        }
                         if (promise._timer == default)
                         {
                             Discard(promise);

@@ -14,6 +14,31 @@ namespace Proto.Promises
 {
     partial class Internal
     {
+        // Disposes the timer without waiting for its dispose promise. The timer is the user's code, called from the library's code (e.g. while a promise is completing),
+        // so its exception must not escape into it. Instead, we report it, the same as if its dispose promise was rejected.
+        private static void ForgetTimerDisposal(Timers.Timer timer, object traceable)
+        {
+            Promise timerDisposePromise;
+            try
+            {
+                timerDisposePromise = timer.DisposeAsync();
+            }
+            catch (Exception e)
+            {
+                ReportRejection(e, traceable);
+                return;
+            }
+
+            try
+            {
+                timerDisposePromise.Forget();
+            }
+            catch (InvalidOperationException)
+            {
+                ReportRejection(new InvalidReturnException("Timer.DisposeAsync() returned an invalid Promise.", string.Empty), traceable);
+            }
+        }
+
         partial class PromiseRefBase
         {
 #if !PROTO_PROMISE_DEVELOPER_MODE
@@ -38,7 +63,17 @@ namespace Proto.Promises
                     promise._timerUseCounter = 2;
                     using (SuppressExecutionContextFlow())
                     {
-                        var timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<DelayPromise>().OnTimerCallback(), promise, delay, Timeout.InfiniteTimeSpan);
+                        Timers.Timer timer;
+                        try
+                        {
+                            timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<DelayPromise>().OnTimerCallback(), promise, delay, Timeout.InfiniteTimeSpan);
+                        }
+                        catch
+                        {
+                            // The timer factory is the user's code. The promise is not returned to the user, so we discard it.
+                            Discard(promise);
+                            throw;
+                        }
                         if (timer == default)
                         {
                             Discard(promise);
@@ -59,7 +94,7 @@ namespace Proto.Promises
                     ThrowIfInPool(this);
                     if (InterlockedAddWithUnsignedOverflowCheck(ref _timerUseCounter, -1) == 0)
                     {
-                        _timerSource.DisposeAsync(_timerToken).Forget();
+                        ForgetTimerDisposal(new Timers.Timer(_timerSource, _timerToken), this);
                     }
                 }
 
@@ -108,7 +143,16 @@ namespace Proto.Promises
                     // IMPORTANT - must hookup callbacks after promise is fully setup.
                     using (SuppressExecutionContextFlow())
                     {
-                        promise._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<DelayWithCancelationPromise>().OnTimerCallback(), promise, delay, Timeout.InfiniteTimeSpan);
+                        try
+                        {
+                            promise._timer = timerFactory.CreateTimer(obj => obj.UnsafeAs<DelayWithCancelationPromise>().OnTimerCallback(), promise, delay, Timeout.InfiniteTimeSpan);
+                        }
+                        catch
+                        {
+                            // The timer factory is the user's code. The promise is not returned to the user, so we discard it.
+                            Discard(promise);
+                            throw;
+                        }
                         if (promise._timer == default)
                         {
                             Discard(promise);
@@ -130,7 +174,7 @@ namespace Proto.Promises
                     if (_cancelationHelper.TryRelease())
                     {
                         _cancelationHelper.UnregisterAndWait();
-                        _timer.DisposeAsync().Forget();
+                        ForgetTimerDisposal(_timer, this);
                     }
                 }
 
@@ -174,16 +218,33 @@ namespace Proto.Promises
                     // and we are explicitly disposing the timer here.
 
                     // The _timer field is assigned before the cancelation registration is hooked up, so we know it's valid here.
-                    var timerDisposePromise = _timer.DisposeAsync();
-                    if (timerDisposePromise._ref?.State != Promise.State.Pending)
+                    // The timer is the user's code, so if disposing it throws, we report it and cancel, the same as if its dispose promise was rejected (see Handle).
+                    Promise timerDisposePromise;
+                    try
                     {
-                        timerDisposePromise._ref?.MaybeMarkAwaitedAndDispose(timerDisposePromise._id);
+                        timerDisposePromise = _timer.DisposeAsync();
+                    }
+                    catch (Exception e)
+                    {
+                        ReportRejection(e, this);
                         HandleNextInternal(Promise.State.Canceled);
+                        return;
                     }
-                    else
+
+                    try
                     {
-                        timerDisposePromise._ref.HookupExistingWaiter(timerDisposePromise._id, this);
+                        if (timerDisposePromise._ref?.State == Promise.State.Pending)
+                        {
+                            timerDisposePromise._ref.HookupExistingWaiter(timerDisposePromise._id, this);
+                            return;
+                        }
+                        timerDisposePromise._ref?.MaybeMarkAwaitedAndDispose(timerDisposePromise._id);
                     }
+                    catch (InvalidOperationException)
+                    {
+                        ReportRejection(new InvalidReturnException("Timer.DisposeAsync() returned an invalid Promise.", string.Empty), this);
+                    }
+                    HandleNextInternal(Promise.State.Canceled);
                 }
 
                 internal override void Handle(PromiseRefBase handler, Promise.State state)

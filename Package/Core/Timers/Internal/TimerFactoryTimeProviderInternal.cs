@@ -57,8 +57,15 @@ namespace Proto.Timers
                         _lock.ExitReadLock();
                         return false;
                     }
-                    timer.Change(dueTime, period);
-                    _lock.ExitReadLock();
+                    try
+                    {
+                        // The timer is the user's code, so if it throws, the lock must still be exited.
+                        timer.Change(dueTime, period);
+                    }
+                    finally
+                    {
+                        _lock.ExitReadLock();
+                    }
                     return true;
                 }
 
@@ -78,9 +85,31 @@ namespace Proto.Timers
 
                     if (timer != default)
                     {
-                        timer.DisposeAsync()
-                            .Then(_completionSource, cs => cs.SetResult(true))
-                            .Forget();
+                        // The timer is the user's code, so if disposing it throws or its dispose promise is rejected, we report it, and the timer is still disposed.
+                        Promises.Promise timerDisposePromise;
+                        try
+                        {
+                            timerDisposePromise = timer.DisposeAsync();
+                        }
+                        catch (Exception e)
+                        {
+                            Promises.Internal.ReportRejection(e, null);
+                            _completionSource.SetResult(true);
+                            return _completionSource.Task;
+                        }
+
+                        try
+                        {
+                            // Forget reports the rejection.
+                            timerDisposePromise
+                                .Finally(_completionSource, cs => cs.SetResult(true))
+                                .Forget();
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            Promises.Internal.ReportRejection(new Promises.InvalidReturnException("Timer.DisposeAsync() returned an invalid Promise.", string.Empty), null);
+                            _completionSource.SetResult(true);
+                        }
                     }
                     return _completionSource.Task;
                 }

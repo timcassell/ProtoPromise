@@ -93,10 +93,51 @@ namespace Proto.Timers
             {
                 var timer = GetOrCreate(factory);
                 var callbackInvoker = CallbackInvoker.GetOrCreate(factory._timeProvider, callback, state);
-                callbackInvoker.PrepareChange(dueTime, period);
-                Volatile.Write(ref timer._callbackInvoker, callbackInvoker);
-                timer._timer.Change(dueTime, period);
+                bool isChanging = false;
+                try
+                {
+                    callbackInvoker.PrepareChange(dueTime, period);
+                    Volatile.Write(ref timer._callbackInvoker, callbackInvoker);
+                    isChanging = true;
+                    timer._timer.Change(dueTime, period);
+                }
+                catch
+                {
+                    // The time provider and its timer are the user's code. The timer is not returned to the user, so we undo its creation.
+                    timer.DiscardAfterChangeFailed(callbackInvoker, isChanging);
+                    throw;
+                }
                 return timer;
+            }
+
+            private void DiscardAfterChangeFailed(CallbackInvoker callbackInvoker, bool isChanging)
+            {
+                lock (_timer)
+                {
+                    _callbackInvoker = null;
+                }
+                Discard(callbackInvoker);
+                if (!isChanging)
+                {
+                    // The underlying timer was not changed, so it can be reused.
+                    _factory._timerPool.MaybeRepool(this);
+                    return;
+                }
+                // The underlying timer may be running, so we dispose it instead of returning this to the pool.
+                DisposeUnderlyingTimer(callbackInvoker);
+            }
+
+            private void DisposeUnderlyingTimer(CallbackInvoker traceable)
+            {
+                Discard(this);
+                try
+                {
+                    _timer.Dispose();
+                }
+                catch (Exception e)
+                {
+                    ReportRejection(e, traceable);
+                }
             }
 
             private void OnTimerCallback(object _)
@@ -104,18 +145,23 @@ namespace Proto.Timers
                 CallbackInvoker callbackInvoker = null;
                 try
                 {
+                    Exception timeProviderException = null;
                     lock (_timer)
                     {
                         callbackInvoker = _callbackInvoker;
                         // If the timer callback was invoked on a background thread after this was disposed and returned to the pool,
                         // the invoker will be null, or TryPrepareInvoke() will return false.
-                        if (callbackInvoker?.TryPrepareInvoke(_timer) != true)
+                        if (callbackInvoker?.TryPrepareInvoke(_timer, ref timeProviderException) != true)
                         {
                             return;
                         }
                     }
 
-                    // Invoke outside of the lock!
+                    // Report and invoke outside of the lock!
+                    if (timeProviderException != null)
+                    {
+                        ReportRejection(timeProviderException, callbackInvoker);
+                    }
                     callbackInvoker.Invoke();
                 }
                 catch (Exception e)
@@ -151,10 +197,23 @@ namespace Proto.Timers
                     }
                     _callbackInvoker = null;
                     unchecked { _version = token + 1; }
-                    callbackInvoker.PrepareChange(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                    // This doesn't get the time from the time provider, which is the user's code, so it can't throw.
+                    callbackInvoker.PrepareDispose();
                 }
 
-                _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                try
+                {
+                    _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                }
+                catch (Exception e)
+                {
+                    // The timer is the user's code, possibly called from the library's code (e.g. while a promise is completing), so its exception must not escape into it.
+                    // Instead, we report it, and the timer is still disposed.
+                    ReportRejection(e, callbackInvoker);
+                    // The underlying timer may still be running, so we dispose it instead of returning this to the pool.
+                    DisposeUnderlyingTimer(callbackInvoker);
+                    return callbackInvoker.DisposeAsync();
+                }
 
                 _factory._timerPool.MaybeRepool(this);
                 return callbackInvoker.DisposeAsync();
@@ -221,7 +280,13 @@ namespace Proto.Timers
                 }
 
                 [MethodImpl(InlineOption)]
-                internal bool TryPrepareInvoke(ITimer timer)
+                internal void PrepareDispose()
+                {
+                    _dueTime = Timeout.InfiniteTimeSpan;
+                    _period = Timeout.InfiniteTimeSpan;
+                }
+
+                internal bool TryPrepareInvoke(ITimer timer, ref Exception timeProviderException)
                 {
                     // If the dueTime is infinite, this should not be invoked.
                     if (_dueTime == Timeout.InfiniteTimeSpan)
@@ -233,11 +298,20 @@ namespace Proto.Timers
                     // System timers may sometimes fire a bit early. https://github.com/dotnet/runtime/issues/87112
                     // Also, due to object pooling, the system timer callback could be invoked "early", or multiple times on background threads simultaneously.
                     // To protect against both cases, we simply Change() the underlying timer to the remaining time, and don't invoke now.
-                    var elapsed = _timeProvider.GetElapsedTime(_changedTimestamp);
-                    if (elapsed < _dueTime)
+                    try
                     {
-                        timer.Change(_dueTime - elapsed, _period);
-                        return false;
+                        var elapsed = _timeProvider.GetElapsedTime(_changedTimestamp);
+                        if (elapsed < _dueTime)
+                        {
+                            timer.Change(_dueTime - elapsed, _period);
+                            return false;
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        // The time provider and its timer are the user's code. If they throw, we can't wait for the rest of the due time,
+                        // so we invoke the callback now instead of never. The caller reports the exception outside of the lock.
+                        timeProviderException = e;
                     }
 
                     // If the period is infinite, this should be invoked exactly once.
