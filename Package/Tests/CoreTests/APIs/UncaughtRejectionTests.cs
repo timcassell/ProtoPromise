@@ -1062,5 +1062,27 @@ namespace ProtoPromise.Tests.APIs
             }
         }
 #endif // !UNITY_WEBGL
+
+        [Test]
+        public void UncaughtRejectionHandler_Throws_ItsExceptionIsThrownInTheContext()
+        {
+            var previousHandler = Promise.Config.UncaughtRejectionHandler;
+            try
+            {
+                using (var context = new ThrowRecordingContext())
+                {
+                    var handlerException = new System.InvalidOperationException("Handler");
+                    Promise.Config.UncaughtRejectionHandler = _ => throw handlerException;
+
+                    // The handler's exception doesn't escape into the code that reported the rejection.
+                    Promise.Rejected(new System.Exception("Rejected")).Forget();
+                    context.AssertThrown(handlerException, 1);
+                }
+            }
+            finally
+            {
+                Promise.Config.UncaughtRejectionHandler = previousHandler;
+            }
+        }
                 }
             }
