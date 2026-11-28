@@ -429,7 +429,17 @@ namespace Proto.Promises
 
             protected override void Start(int enumerableId)
             {
-                var iteratorPromise = _iterator.Start(new AsyncStreamWriter<TValue>(this, enumerableId), _cancelationToken)._promise;
+                Promise iteratorPromise;
+                try
+                {
+                    iteratorPromise = _iterator.Start(new AsyncStreamWriter<TValue>(this, enumerableId), _cancelationToken)._promise;
+                }
+                catch (Exception e)
+                {
+                    // The iterator is the user's code, and its Start method may not be an async function. If it throws, the iteration completes with its exception,
+                    // the same as if it was an async function, instead of the exception escaping from MoveNextAsync and leaving it pending.
+                    iteratorPromise = Promise.FromException(e);
+                }
                 _iterator = default;
                 if (iteratorPromise._ref == null)
                 {

@@ -467,5 +467,35 @@ namespace ProtoPromise.Tests.APIs
                 reports.AssertReported(factory._exception, 1);
             }
         }
+
+        [Test]
+        public void AsyncEnumerableCreate_IteratorThrowsSynchronously_MoveNextAsyncCompletesWithItsException(
+            [Values] bool isCanceled)
+        {
+            var exception = isCanceled ? (System.Exception) new System.OperationCanceledException() : new System.InvalidOperationException("Iterator");
+            var enumerator = AsyncEnumerable<int>.Create((writer, cancelationToken) => throw exception).GetAsyncEnumerator();
+
+            var state = Promise.State.Pending;
+            object reason = null;
+            enumerator.MoveNextAsync()
+                .ContinueWith(result =>
+                {
+                    state = result.State;
+                    reason = result.Reason;
+                })
+                .Forget();
+            Assert.AreEqual(isCanceled ? Promise.State.Canceled : Promise.State.Rejected, state);
+            if (!isCanceled)
+            {
+                Assert.AreSame(exception, reason);
+            }
+
+            // The enumerator isn't left with a pending MoveNextAsync, which would make DisposeAsync throw.
+            bool isDisposed = false;
+            enumerator.DisposeAsync()
+                .Then(() => isDisposed = true)
+                .Forget();
+            Assert.IsTrue(isDisposed);
+        }
     }
 }
