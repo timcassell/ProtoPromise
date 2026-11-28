@@ -146,7 +146,8 @@ namespace Proto.Promises
         {
             ValidateArgument(promises, nameof(promises));
 
-            using (promises)
+            var enumerator = new Internal.UserEnumerator<Promise, TEnumerator>(promises);
+            try
             {
                 if (valueContainer == null)
                 {
@@ -157,7 +158,7 @@ namespace Proto.Promises
                 int index;
                 int listSize = valueContainer.Count;
                 Promise p;
-                while (promises.MoveNext())
+                while (enumerator.MoveNext())
                 {
                     index = i;
                     ++i;
@@ -167,7 +168,7 @@ namespace Proto.Promises
                         ++listSize;
                         valueContainer.Add(default);
                     }
-                    p = promises.Current;
+                    p = enumerator.Current;
                     if (p._ref == null)
                     {
                         valueContainer[index] = ResultContainer.Resolved;
@@ -183,7 +184,7 @@ namespace Proto.Promises
                 {
                     valueContainer.RemoveAt(--listSize);
                 }
-                return Resolved(valueContainer);
+                return enumerator.Finish(Resolved(valueContainer));
 
             HookupMaybePending:
                 ValidateElement(p, "promises");
@@ -194,7 +195,7 @@ namespace Proto.Promises
                 var passthroughs = Internal.ValueLinkedQueue<Internal.PromiseRefBase.PromisePassThroughForAll>.New(
                     Internal.PromiseRefBase.PromisePassThroughForAll.GetOrCreate(p._ref, p._id, index));
                 uint waitCount = 1;
-                while (promises.MoveNext())
+                while (enumerator.MoveNext())
                 {
                     index = i;
                     ++i;
@@ -204,7 +205,7 @@ namespace Proto.Promises
                         ++listSize;
                         valueContainer.Add(default);
                     }
-                    p = promises.Current;
+                    p = enumerator.Current;
                     ValidateElement(p, "promises");
                     if (p._ref == null)
                     {
@@ -223,7 +224,12 @@ namespace Proto.Promises
                     valueContainer.RemoveAt(--listSize);
                 }
                 var promise = Internal.PromiseRefBase.GetOrCreateAllSettledPromise(valueContainer, GetAllResultContainerFunc, passthroughs.MoveElementsToStackUnsafe(), waitCount);
-                return new Promise<IList<ResultContainer>>(promise, promise.Id);
+                return enumerator.Finish(new Promise<IList<ResultContainer>>(promise, promise.Id));
+            }
+            catch
+            {
+                enumerator.Dispose();
+                throw;
             }
         }
 

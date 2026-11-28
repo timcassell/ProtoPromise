@@ -101,17 +101,18 @@ namespace Proto.Promises
         {
             ValidateArgument(promises, nameof(promises));
 
-            using (promises)
+            var enumerator = new Internal.UserEnumerator<Promise, TEnumerator>(promises);
+            try
             {
-                if (!promises.MoveNext())
+                if (!enumerator.MoveNext())
                 {
-                    return AsyncEnumerable<ResultContainer>.Empty();
+                    return enumerator.Finish(AsyncEnumerable<ResultContainer>.Empty());
                 }
 
                 var eachPromise = Internal.GetOrCreatePromiseEachAsyncEnumerableVoid();
                 do
                 {
-                    var promise = promises.Current;
+                    var promise = enumerator.Current;
                     ValidateElement(promise, "promises");
                     if (promise._ref == null)
                     {
@@ -121,8 +122,13 @@ namespace Proto.Promises
                     {
                         eachPromise.AddPromise(promise._ref, promise._id);
                     }
-                } while (promises.MoveNext());
-                return new AsyncEnumerable<ResultContainer>(eachPromise);
+                } while (enumerator.MoveNext());
+                return enumerator.Finish(new AsyncEnumerable<ResultContainer>(eachPromise));
+            }
+            catch
+            {
+                enumerator.Dispose();
+                throw;
             }
         }
 
@@ -285,17 +291,18 @@ namespace Proto.Promises
         {
             ValidateArgument(promises, nameof(promises));
 
-            using (promises)
+            var enumerator = new Internal.UserEnumerator<Promise<T>, TEnumerator>(promises);
+            try
             {
-                if (!promises.MoveNext())
+                if (!enumerator.MoveNext())
                 {
-                    return AsyncEnumerable<ResultContainer>.Empty();
+                    return enumerator.Finish(AsyncEnumerable<ResultContainer>.Empty());
                 }
 
                 var eachPromise = Internal.GetOrCreatePromiseEachAsyncEnumerable<T>();
                 do
                 {
-                    var promise = promises.Current;
+                    var promise = enumerator.Current;
                     ValidateElement(promise, "promises");
                     if (promise._ref == null)
                     {
@@ -305,8 +312,13 @@ namespace Proto.Promises
                     {
                         eachPromise.AddPromise(promise._ref, promise._id);
                     }
-                } while (promises.MoveNext());
-                return new AsyncEnumerable<ResultContainer>(eachPromise);
+                } while (enumerator.MoveNext());
+                return enumerator.Finish(new AsyncEnumerable<ResultContainer>(eachPromise));
+            }
+            catch
+            {
+                enumerator.Dispose();
+                throw;
             }
         }
     }

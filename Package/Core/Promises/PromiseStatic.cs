@@ -88,14 +88,26 @@ namespace Proto.Promises
         {
             ValidateArgument(promiseFuncs, nameof(promiseFuncs));
 
-            using (promiseFuncs)
+            var enumerator = new Internal.UserEnumerator<Func<Promise>, TEnumerator>(promiseFuncs);
+            try
             {
                 var promise = Resolved();
-                while (promiseFuncs.MoveNext())
+                while (enumerator.MoveNext())
                 {
-                    promise = promise.WaitAsync(cancelationToken).Then(promiseFuncs.Current);
+                    var promiseFunc = enumerator.Current;
+                    if (enumerator.IsFaulted)
+                    {
+                        break;
+                    }
+                    promise = promise.WaitAsync(cancelationToken).Then(promiseFunc);
                 }
-                return promise;
+                // If the enumerator threw, the result is rejected instead.
+                return enumerator.Finish(promise);
+            }
+            catch
+            {
+                enumerator.Dispose();
+                throw;
             }
         }
 

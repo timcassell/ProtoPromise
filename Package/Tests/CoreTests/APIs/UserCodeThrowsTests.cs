@@ -497,5 +497,177 @@ namespace ProtoPromise.Tests.APIs
                 .Forget();
             Assert.IsTrue(isDisposed);
         }
+
+        public enum EnumeratorThrows
+        {
+            MoveNext,
+            Current,
+            Dispose
+        }
+
+        // Yields the items, then throws from MoveNext, Current, or Dispose.
+        private sealed class ThrowingEnumerator<T> : IEnumerator<T>
+        {
+            private readonly T[] _items;
+            private readonly EnumeratorThrows _throws;
+            private readonly System.Exception _exception;
+            private int _index = -1;
+
+            internal ThrowingEnumerator(T[] items, EnumeratorThrows throws, System.Exception exception)
+            {
+                _items = items;
+                _throws = throws;
+                _exception = exception;
+            }
+
+            public T Current
+            {
+                get
+                {
+                    if (_index == _items.Length)
+                    {
+                        throw _exception;
+                    }
+                    return _items[_index];
+                }
+            }
+
+            object System.Collections.IEnumerator.Current => Current;
+
+            public bool MoveNext()
+            {
+                ++_index;
+                if (_index < _items.Length)
+                {
+                    return true;
+                }
+                if (_throws == EnumeratorThrows.MoveNext)
+                {
+                    throw _exception;
+                }
+                return _throws == EnumeratorThrows.Current;
+            }
+
+            public void Dispose()
+            {
+                if (_throws == EnumeratorThrows.Dispose)
+                {
+                    throw _exception;
+                }
+            }
+
+            public void Reset()
+                => throw new System.NotSupportedException();
+        }
+
+        public enum GroupApi
+        {
+            All,
+            AllT,
+            AllSettled,
+            AllSettledT,
+            Race,
+            RaceT,
+            First,
+            FirstT,
+            Each,
+            EachT,
+            Sequence
+        }
+
+        [Test]
+        public void PromiseGroup_EnumeratorThrows_TheResultIsRejectedAndThePromisesAreReleased(
+            [Values] GroupApi api,
+            [Values] EnumeratorThrows throws,
+            [Values(0, 1)] int pendingCount)
+        {
+            var exception = new System.InvalidOperationException("Enumerator");
+            var deferred = Promise<int>.NewDeferred();
+            var pending = pendingCount == 0 ? new Promise<int>[0] : new[] { deferred.Promise };
+            Promise.State state = Promise.State.Pending;
+            object reason = null;
+
+            Promise ObserveT<T>(Promise<T> promise)
+                => promise.ContinueWith(result =>
+                {
+                    state = result.State;
+                    reason = result.Reason;
+                });
+
+            Promise Observe(Promise promise)
+                => promise.ContinueWith(result =>
+                {
+                    state = result.State;
+                    reason = result.Reason;
+                });
+
+            ThrowingEnumerator<Promise> VoidEnumerator()
+                => new ThrowingEnumerator<Promise>(pending.Select(p => (Promise) p).ToArray(), throws, exception);
+
+            ThrowingEnumerator<Promise<int>> IntEnumerator()
+                => new ThrowingEnumerator<Promise<int>>(pending, throws, exception);
+
+            Promise Run()
+            {
+                switch (api)
+                {
+                    case GroupApi.All:
+                        return Observe(Promise.All(VoidEnumerator()));
+                    case GroupApi.AllT:
+                        return ObserveT(Promise<int>.All(IntEnumerator()));
+                    case GroupApi.AllSettled:
+                        return ObserveT(Promise.AllSettled(VoidEnumerator()));
+                    case GroupApi.AllSettledT:
+                        return ObserveT(Promise<int>.AllSettled(IntEnumerator()));
+                    case GroupApi.Race:
+                        return Observe(Promise.Race(VoidEnumerator()));
+                    case GroupApi.RaceT:
+                        return ObserveT(Promise<int>.Race(IntEnumerator()));
+                    case GroupApi.First:
+                        return Observe(Promise.First(VoidEnumerator()));
+                    case GroupApi.FirstT:
+                        return ObserveT(Promise<int>.First(IntEnumerator()));
+                    case GroupApi.Each:
+                    {
+                        var enumerator = Promise.Each(VoidEnumerator()).GetAsyncEnumerator();
+                        return ObserveT(enumerator.MoveNextAsync())
+                            .Finally(enumerator, e => e.DisposeAsync().Forget());
+                    }
+                    case GroupApi.EachT:
+                    {
+                        var enumerator = Promise<int>.Each(IntEnumerator()).GetAsyncEnumerator();
+                        return ObserveT(enumerator.MoveNextAsync())
+                            .Finally(enumerator, e => e.DisposeAsync().Forget());
+                    }
+                    default:
+                    {
+                        var funcs = pending.Select(p => (Func<Promise>) (() => p)).ToArray();
+                        return Observe(Promise.Sequence(new ThrowingEnumerator<Func<Promise>>(funcs, throws, exception)));
+                    }
+                }
+            }
+
+            if (pendingCount == 0 & throws == EnumeratorThrows.Dispose & api >= GroupApi.Race & api <= GroupApi.FirstT)
+            {
+                // The enumerator is empty, which is invalid for Race and First, so it still throws.
+                Assert.Throws<EmptyArgumentException>(() => Run());
+                deferred.Promise.Forget();
+                deferred.Resolve(1);
+                return;
+            }
+
+            Run().Forget();
+
+            // The enumerator's exception doesn't escape into the caller, and the result is rejected with it.
+            Assert.AreEqual(Promise.State.Rejected, state);
+            Assert.AreSame(exception, reason);
+
+            // The promises that the enumerator already returned complete normally, and are released.
+            if (pendingCount == 0)
+            {
+                deferred.Promise.Forget();
+            }
+            deferred.Resolve(1);
+        }
     }
 }

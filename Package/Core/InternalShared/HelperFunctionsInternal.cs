@@ -181,6 +181,126 @@ namespace Proto.Promises
             }
         }
 
+        // Wraps an enumerator that the user passed to the library (e.g. to Promise.All). Its MoveNext, Current, and Dispose are the user's code, so if they throw,
+        // the exception is caught and the enumeration stops, instead of the exception escaping after the promises that it already returned were consumed.
+        // Finish then forgets the result, which releases those promises, and returns a promise that is rejected with the exception
+        // (or canceled, if it's an OperationCanceledException, the same as an async function).
+#if !PROTO_PROMISE_DEVELOPER_MODE
+        [DebuggerNonUserCode, StackTraceHidden]
+#endif
+        internal struct UserEnumerator<T, TEnumerator> where TEnumerator : IEnumerator<T>
+        {
+            private TEnumerator _enumerator;
+            private Exception _exception;
+            private bool _isDisposed;
+
+            [MethodImpl(InlineOption)]
+            internal UserEnumerator(TEnumerator enumerator)
+            {
+                _enumerator = enumerator;
+                _exception = null;
+                _isDisposed = false;
+            }
+
+            internal bool IsFaulted
+            {
+                [MethodImpl(InlineOption)]
+                get => _exception != null;
+            }
+
+            internal bool MoveNext()
+            {
+                if (_exception != null)
+                {
+                    return false;
+                }
+                try
+                {
+                    return _enumerator.MoveNext();
+                }
+                catch (Exception e)
+                {
+                    _exception = e;
+                    return false;
+                }
+            }
+
+            // If it throws, this returns default, and MoveNext returns false.
+            internal T Current
+            {
+                get
+                {
+                    if (_exception != null)
+                    {
+                        return default;
+                    }
+                    try
+                    {
+                        return _enumerator.Current;
+                    }
+                    catch (Exception e)
+                    {
+                        _exception = e;
+                        return default;
+                    }
+                }
+            }
+
+            internal void Dispose()
+            {
+                if (_isDisposed)
+                {
+                    return;
+                }
+                _isDisposed = true;
+                try
+                {
+                    _enumerator.Dispose();
+                }
+                catch (Exception e)
+                {
+                    if (_exception == null)
+                    {
+                        _exception = e;
+                    }
+                }
+            }
+
+            internal Promise Finish(Promise result)
+            {
+                Dispose();
+                if (_exception == null)
+                {
+                    return result;
+                }
+                result.Forget();
+                return Promise.FromException(_exception);
+            }
+
+            internal Promise<TResult> Finish<TResult>(Promise<TResult> result)
+            {
+                Dispose();
+                if (_exception == null)
+                {
+                    return result;
+                }
+                result.Forget();
+                return Promise<TResult>.FromException(_exception);
+            }
+
+            internal Linq.AsyncEnumerable<TResult> Finish<TResult>(Linq.AsyncEnumerable<TResult> result)
+            {
+                Dispose();
+                if (_exception == null)
+                {
+                    return result;
+                }
+                // Disposing it before it's iterated releases the promises.
+                result.GetAsyncEnumerator().DisposeAsync().Forget();
+                return _exception is OperationCanceledException ? Linq.AsyncEnumerable<TResult>.Canceled() : Linq.AsyncEnumerable<TResult>.Rejected(_exception);
+            }
+        }
+
         // Reports an exception that user code threw, with a trace captured where it was caught, which shows what invoked the code.
         // The scope of the operation that invoked the code must still be entered, so that it's the trace's cause.
         internal static void ReportCaughtException(Exception exception, object traceable)

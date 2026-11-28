@@ -122,28 +122,29 @@ namespace Proto.Promises
         {
             ValidateArgument(promises, nameof(promises));
 
-            using (promises)
+            var enumerator = new Internal.UserEnumerator<Promise, TEnumerator>(promises);
+            try
             {
                 Promise p;
-                while (promises.MoveNext())
+                while (enumerator.MoveNext())
                 {
-                    p = promises.Current;
+                    p = enumerator.Current;
                     if (p._ref != null)
                     {
                         goto HookupMaybePending;
                     }
                 }
                 // No non-resolved promises.
-                return Resolved();
+                return enumerator.Finish(Resolved());
 
             HookupMaybePending:
                 ValidateElement(p, "promises");
                 var promise = Internal.PromiseRefBase.GetOrCreateAllPromiseVoid();
                 uint pendingCount = 1;
                 promise.AddWaiter(p._ref, p._id);
-                while (promises.MoveNext())
+                while (enumerator.MoveNext())
                 {
-                    p = promises.Current;
+                    p = enumerator.Current;
                     ValidateElement(p, "promises");
                     if (p._ref != null)
                     {
@@ -152,7 +153,12 @@ namespace Proto.Promises
                     }
                 }
                 promise.MarkReady(pendingCount);
-                return new Promise(promise, promise.Id);
+                return enumerator.Finish(new Promise(promise, promise.Id));
+            }
+            catch
+            {
+                enumerator.Dispose();
+                throw;
             }
         }
 
