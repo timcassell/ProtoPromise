@@ -84,7 +84,7 @@ namespace Proto.Promises
                 => ReportUnhandledException(ToException());
 
             private UnhandledException ToException()
-                => new UnhandledExceptionInternal(Value, $"A rejected value was not handled, type: {Value.GetType()}, value: {Value}", _causalityTrace, null);
+                => new UnhandledExceptionInternal(Value, GetRejectedValueMessage(Value), _causalityTrace, null);
 
             public override ExceptionDispatchInfo GetExceptionDispatchInfo()
                 => ExceptionDispatchInfo.Capture(ToException());

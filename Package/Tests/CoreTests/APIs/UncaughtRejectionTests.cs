@@ -1085,45 +1085,6 @@ namespace ProtoPromise.Tests.APIs
             }
         }
 
-        // Records the values that are reported to the UncaughtRejectionHandler while it's in use.
-        private sealed class ReportRecorder : System.IDisposable
-        {
-            private readonly System.Action<UnhandledException> _previousHandler = Promise.Config.UncaughtRejectionHandler;
-            private readonly List<object> _reported = new List<object>();
-
-            internal ReportRecorder()
-            {
-                Promise.Config.UncaughtRejectionHandler = ex =>
-                {
-#if PROTO_PROMISE_DEVELOPER_MODE
-                    // Developer mode wraps the report in an exception that is traced where it was reported.
-                    ex = (UnhandledException) ex.InnerException;
-#endif
-                    lock (_reported)
-                    {
-                        _reported.Add(ex.Value);
-                    }
-                };
-            }
-
-            // Asserts that the exception was reported the number of times, and nothing else was reported.
-            internal void AssertReported(System.Exception expected, int count)
-            {
-                lock (_reported)
-                {
-                    Assert.AreEqual(count, _reported.Count);
-                    foreach (var value in _reported)
-                    {
-                        Assert.AreSame(expected, value);
-                    }
-                    _reported.Clear();
-                }
-            }
-
-            public void Dispose()
-                => Promise.Config.UncaughtRejectionHandler = _previousHandler;
-        }
-
         // Records the callbacks that are posted to it, then throws.
         private sealed class PostThrowingContext : SynchronizationContext
         {

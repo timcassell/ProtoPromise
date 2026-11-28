@@ -262,9 +262,39 @@ namespace Proto.Promises
             Exception innerException = unhandledValue as Exception;
             string message = innerException != null
                 ? "An exception was not handled."
-                : $"A rejected value was not handled, type: {unhandledValue.GetType()}, value: {unhandledValue}";
+                : GetRejectedValueMessage(unhandledValue);
 
             ReportUnhandledException(new UnhandledExceptionInternal(unhandledValue, message, causalityTrace, innerException));
+        }
+
+        // The message of an UnhandledException for a rejected value that is not an Exception.
+        // The value's ToString is the user's code, called from the library's code (e.g. while a promise is completing), so its exception must not escape into it.
+        // Instead, the message says that it threw, with the exception's details.
+        internal static string GetRejectedValueMessage(object value)
+        {
+            string valueString;
+            try
+            {
+                valueString = value.ToString();
+            }
+            catch (Exception e)
+            {
+                valueString = $"(its ToString threw {GetExceptionDetails(e)})";
+            }
+            return $"A rejected value was not handled, type: {value.GetType()}, value: {valueString}";
+        }
+
+        // The exception's ToString may be overridden by the user's code, so it may throw too. If it does, we fall back to its type.
+        private static string GetExceptionDetails(Exception exception)
+        {
+            try
+            {
+                return exception.ToString();
+            }
+            catch (Exception)
+            {
+                return exception.GetType().ToString();
+            }
         }
 
         internal static void ReportUnhandledException(UnhandledException exception)
