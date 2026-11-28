@@ -178,37 +178,25 @@ namespace Proto.Promises
                     {
                         // Store canceled state in static field, it will be read to throw in GetResult when the continuation callback is invoked.
                         s_isCanceled = true;
-                        if (_isTokenRetained)
-                        {
-                            _cancelationToken.Release();
-                        }
-                        _continuation.Invoke();
-                        return true;
                     }
-
-                    if (!_awaitInstruction.IsCompleted())
+                    else if (!_awaitInstruction.IsCompleted())
                     {
                         return false;
                     }
-
-                    if (_isTokenRetained)
-                    {
-                        _cancelationToken.Release();
-                    }
-                    _continuation.Invoke();
-                    return true;
                 }
                 catch (Exception e)
                 {
                     // store exception in static field, it will be thrown in GetResult when the continuation callback is invoked.
                     s_exception = e;
-                    if (_isTokenRetained)
-                    {
-                        _cancelationToken.Release();
-                    }
-                    _continuation.Invoke();
-                    return true;
                 }
+
+                if (_isTokenRetained)
+                {
+                    _cancelationToken.Release();
+                }
+                // The continuation is invoked outside of the try block, so that if it throws, it's not released and invoked again.
+                _continuation.Invoke();
+                return true;
             }
 
             [MethodImpl(Internal.InlineOption)]

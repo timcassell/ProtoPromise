@@ -135,6 +135,20 @@ namespace Proto.Promises
             }
         }
 
+        // A continuation may be the user's code (e.g. an Action passed to the awaiter's OnCompleted), so if it throws, we log it and still invoke the remaining continuations,
+        // instead of the exception escaping into the coroutine, which would stop it.
+        private static void InvokeContinuation(Action continuation)
+        {
+            try
+            {
+                continuation.Invoke();
+            }
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogException(e);
+            }
+        }
+
 #if !PROTO_PROMISE_DEVELOPER_MODE
         [DebuggerNonUserCode, StackTraceHidden]
 #endif
@@ -186,7 +200,7 @@ namespace Proto.Promises
                 _nextCount = 0;
                 for (int i = 0; i < max; ++i)
                 {
-                    current[i].Invoke();
+                    InvokeContinuation(current[i]);
                 }
                 // The queues could have been resized while processing (see WaitForNext), in which case the current queue is a copy of the local, so we clear that one instead.
                 Array.Clear(_currentQueue, 0, max);
@@ -291,7 +305,7 @@ namespace Proto.Promises
                 _followingCount = 0;
                 for (int i = 0; i < max; ++i)
                 {
-                    current[i].Invoke();
+                    InvokeContinuation(current[i]);
                 }
                 // The queues could have been resized while processing (see WaitForNext), in which case the current queue is a copy of the local, so we clear that one instead.
                 Array.Clear(_currentQueue, 0, max);
