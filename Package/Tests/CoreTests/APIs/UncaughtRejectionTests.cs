@@ -1084,5 +1084,244 @@ namespace ProtoPromise.Tests.APIs
                 Promise.Config.UncaughtRejectionHandler = previousHandler;
             }
         }
+
+        // Records the values that are reported to the UncaughtRejectionHandler while it's in use.
+        private sealed class ReportRecorder : System.IDisposable
+        {
+            private readonly System.Action<UnhandledException> _previousHandler = Promise.Config.UncaughtRejectionHandler;
+            private readonly List<object> _reported = new List<object>();
+
+            internal ReportRecorder()
+            {
+                Promise.Config.UncaughtRejectionHandler = ex =>
+                {
+#if PROTO_PROMISE_DEVELOPER_MODE
+                    // Developer mode wraps the report in an exception that is traced where it was reported.
+                    ex = (UnhandledException) ex.InnerException;
+#endif
+                    lock (_reported)
+                    {
+                        _reported.Add(ex.Value);
+                    }
+                };
+            }
+
+            // Asserts that the exception was reported the number of times, and nothing else was reported.
+            internal void AssertReported(System.Exception expected, int count)
+            {
+                lock (_reported)
+                {
+                    Assert.AreEqual(count, _reported.Count);
+                    foreach (var value in _reported)
+                    {
+                        Assert.AreSame(expected, value);
+                    }
+                    _reported.Clear();
+                }
+            }
+
+            public void Dispose()
+                => Promise.Config.UncaughtRejectionHandler = _previousHandler;
+        }
+
+        // Records the callbacks that are posted to it, then throws.
+        private sealed class PostThrowingContext : SynchronizationContext
+        {
+            internal readonly System.Exception _postException = new System.InvalidOperationException("Post");
+            private readonly List<System.Action> _posted = new List<System.Action>();
+
+            public override void Post(SendOrPostCallback d, object state)
+            {
+                lock (_posted)
+                {
+                    _posted.Add(() => d(state));
+                }
+                throw _postException;
+            }
+
+            // Asserts the number of callbacks that were posted, then invokes them, as if they were posted.
+            internal void InvokePosted(int count)
+            {
+                System.Action[] posted;
+                lock (_posted)
+                {
+                    posted = _posted.ToArray();
+                    _posted.Clear();
+                }
+                Assert.AreEqual(count, posted.Length);
+                foreach (var callback in posted)
+                {
+                    callback.Invoke();
+                }
+            }
+        }
+
+        [Test]
+        public void ConfiguredContinuation_ContextPostThrows_ItsExceptionIsReported()
+        {
+            using (var reports = new ReportRecorder())
+            {
+                var context = new PostThrowingContext();
+                var deferred = Promise.NewDeferred();
+                bool isInvoked = false;
+                deferred.Promise
+                    .ConfigureContinuation(new ContinuationOptions(context))
+                    .Then(() => isInvoked = true)
+                    .Forget();
+
+                // Post's exception doesn't escape into the code that completed the promise, and the continuation is not invoked.
+                deferred.Resolve();
+                reports.AssertReported(context._postException, 1);
+                Assert.IsFalse(isInvoked);
+
+                // The promise is in the same state as if the continuation was posted.
+                context.InvokePosted(1);
+                Assert.IsTrue(isInvoked);
+            }
+        }
+
+        [Test]
+        public void ConfiguredAwait_ContextPostThrows_ItsExceptionIsReported()
+        {
+            using (var reports = new ReportRecorder())
+            {
+                var context = new PostThrowingContext();
+                var deferred = Promise.NewDeferred();
+                bool isResumed = false;
+
+                async Promise Func()
+                {
+                    await deferred.Promise.ConfigureAwait(new ContinuationOptions(context));
+                    isResumed = true;
+                }
+
+                Func().Forget();
+                // Post's exception doesn't escape into the code that completed the promise, and the async function is not resumed.
+                deferred.Resolve();
+                reports.AssertReported(context._postException, 1);
+                Assert.IsFalse(isResumed);
+
+                context.InvokePosted(1);
+                Assert.IsTrue(isResumed);
+            }
+        }
+
+        [Test]
+        public void SwitchToContextAwait_ContextPostThrows_ItsExceptionIsReported()
+        {
+            using (var reports = new ReportRecorder())
+            {
+                var context = new PostThrowingContext();
+                bool isResumed = false;
+
+                async Promise Func()
+                {
+                    await Promise.SwitchToContextAwait(context);
+                    isResumed = true;
+                }
+
+                // Post's exception doesn't escape into the async function, and it is not resumed.
+                Func().Forget();
+                reports.AssertReported(context._postException, 1);
+                Assert.IsFalse(isResumed);
+
+                context.InvokePosted(1);
+                Assert.IsTrue(isResumed);
+            }
+        }
+
+        [Test]
+        public void PromiseRun_ContextPostThrows_ItsExceptionIsReported()
+        {
+            using (var reports = new ReportRecorder())
+            {
+                var context = new PostThrowingContext();
+                bool isInvoked = false;
+
+                // Post's exception doesn't escape from Promise.Run, and the action is not invoked.
+                var promise = Promise.Run(() => { isInvoked = true; }, context);
+                reports.AssertReported(context._postException, 1);
+                Assert.IsFalse(isInvoked);
+
+                context.InvokePosted(1);
+                Assert.IsTrue(isInvoked);
+                promise.Forget();
+            }
+        }
+
+        [Test]
+        public void ProgressReport_ContextPostThrows_ItsExceptionIsReported()
+        {
+            using (var reports = new ReportRecorder())
+            {
+                var context = new PostThrowingContext();
+                var values = new List<double>();
+                var progress = Progress.New(values.Add, context);
+
+                // Post's exception doesn't escape from Report, and the handler is not invoked.
+                progress.Token.Report(0.5);
+                reports.AssertReported(context._postException, 1);
+                CollectionAssert.IsEmpty(values);
+
+                context.InvokePosted(1);
+                CollectionAssert.AreEqual(new[] { 0.5 }, values);
+
+                // Later reports are still scheduled.
+                progress.Token.Report(0.7);
+                reports.AssertReported(context._postException, 1);
+                context.InvokePosted(1);
+                CollectionAssert.AreEqual(new[] { 0.5, 0.7 }, values);
+
+                progress.DisposeAsync().Forget();
+            }
+        }
+
+        // An awaitable whose OnCompleted records the continuation, then throws.
+        private sealed class OnCompletedThrowingAwaitable : System.Runtime.CompilerServices.ICriticalNotifyCompletion
+        {
+            internal readonly System.Exception _onCompletedException = new System.InvalidOperationException("OnCompleted");
+            internal System.Action _continuation;
+
+            public OnCompletedThrowingAwaitable GetAwaiter() => this;
+
+            public bool IsCompleted => false;
+
+            public void GetResult() { }
+
+            public void OnCompleted(System.Action continuation)
+            {
+                _continuation = continuation;
+                throw _onCompletedException;
+            }
+
+            public void UnsafeOnCompleted(System.Action continuation)
+                => OnCompleted(continuation);
+        }
+
+        [Test]
+        public void AsyncFunction_ForeignAwaiterOnCompletedThrows_ItsExceptionIsReported()
+        {
+            using (var reports = new ReportRecorder())
+            {
+                var awaitable = new OnCompletedThrowingAwaitable();
+                bool isResumed = false;
+
+                async Promise Func()
+                {
+                    await awaitable;
+                    isResumed = true;
+                }
+
+                // OnCompleted's exception doesn't escape into the async function, and it is not resumed.
+                var promise = Func();
+                reports.AssertReported(awaitable._onCompletedException, 1);
+                Assert.IsFalse(isResumed);
+
+                // The async function is in the same state as if the continuation was scheduled.
+                awaitable._continuation.Invoke();
+                Assert.IsTrue(isResumed);
+                promise.Forget();
+            }
+        }
                 }
             }

@@ -201,6 +201,37 @@ namespace Proto.Promises
         // it's scheduled where it awaited, which isn't captured (see ConfiguredPromise.ScheduleContinuationOnContextWhenHookedUp).
         internal interface IAwaitWaiter { }
 
+        // A foreign awaiter's OnCompleted is the user's code, called from the library's code (the async method builder), so its exception must not escape into it.
+        // Instead, we report it and continue as if it scheduled the continuation, the same way the BCL's async method builders do (Task.ThrowAsync).
+        // The async function is not resumed.
+        internal static void AwaitOnCompletedForeign<TAwaiter>(ref TAwaiter awaiter, Action continuation)
+            where TAwaiter : INotifyCompletion
+        {
+            try
+            {
+                awaiter.OnCompleted(continuation);
+            }
+            catch (Exception e)
+            {
+                // The trace is where the async function awaited, which is still on the stack.
+                ReportUnhandledValue(e, Diagnostics.CausalityTrace.CaptureInternal());
+            }
+        }
+
+        // See AwaitOnCompletedForeign.
+        internal static void AwaitUnsafeOnCompletedForeign<TAwaiter>(ref TAwaiter awaiter, Action continuation)
+            where TAwaiter : ICriticalNotifyCompletion
+        {
+            try
+            {
+                awaiter.UnsafeOnCompleted(continuation);
+            }
+            catch (Exception e)
+            {
+                ReportUnhandledValue(e, Diagnostics.CausalityTrace.CaptureInternal());
+            }
+        }
+
 #if !NETCOREAPP
         // Override AwaitOnCompleted implementation to prevent boxing in Unity.
 #if UNITY_2021_2_OR_NEWER || NETSTANDARD2_1_OR_GREATER // Even though CIL has always had function pointers, Unity did not properly support the CIL instructions until C# 9/ .Net Standard 2.1 support was added.
@@ -213,7 +244,7 @@ namespace Proto.Promises
 
             [MethodImpl(InlineOption)]
             private static void DefaultAwaitOnCompleted(ref TAwaiter awaiter, PromiseRefBase asyncPromiseRef, Action continuation)
-                => awaiter.OnCompleted(continuation);
+                => AwaitOnCompletedForeign(ref awaiter, continuation);
 
             [MethodImpl(InlineOption)]
             internal static void AwaitOnCompleted(ref TAwaiter awaiter, PromiseRefBase asyncPromiseRef, Action continuation)
@@ -230,7 +261,7 @@ namespace Proto.Promises
 
             [MethodImpl(InlineOption)]
             private static void DefaultAwaitOnCompleted(ref TAwaiter awaiter, PromiseRefBase asyncPromiseRef, Action continuation)
-                => awaiter.UnsafeOnCompleted(continuation);
+                => AwaitUnsafeOnCompletedForeign(ref awaiter, continuation);
 
             [MethodImpl(InlineOption)]
             internal static void AwaitOnCompleted(ref TAwaiter awaiter, PromiseRefBase asyncPromiseRef, Action continuation)
@@ -272,7 +303,7 @@ namespace Proto.Promises
                 }
                 else
                 {
-                    awaiter.OnCompleted(continuation);
+                    AwaitOnCompletedForeign(ref awaiter, continuation);
                 }
             }
 
@@ -293,7 +324,7 @@ namespace Proto.Promises
                 }
                 else
                 {
-                    awaiter.UnsafeOnCompleted(continuation);
+                    AwaitUnsafeOnCompletedForeign(ref awaiter, continuation);
                 }
             }
         }

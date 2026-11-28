@@ -274,7 +274,7 @@ namespace Proto.Promises
                     }
                     else
                     {
-                        awaiter.OnCompleted(_ref.MoveNext);
+                        AwaitOnCompletedForeign(ref awaiter, _ref.MoveNext);
                     }
 #pragma warning restore IDE0038 // Use pattern matching
 #else
@@ -298,7 +298,7 @@ namespace Proto.Promises
                     }
                     else
                     {
-                        awaiter.UnsafeOnCompleted(_ref.MoveNext);
+                        AwaitUnsafeOnCompletedForeign(ref awaiter, _ref.MoveNext);
                     }
 #pragma warning restore IDE0038 // Use pattern matching
 #else

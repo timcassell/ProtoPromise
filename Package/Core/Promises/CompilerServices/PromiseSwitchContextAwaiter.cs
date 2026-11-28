@@ -74,7 +74,7 @@ namespace Proto.Promises.CompilerServices
             }
             else
             {
-                context.Post(state => state.UnsafeAs<Action>().Invoke(), continuation);
+                Internal.PostOrReport(context, state => state.UnsafeAs<Action>().Invoke(), continuation);
             }
         }
 

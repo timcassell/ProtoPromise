@@ -71,7 +71,7 @@ namespace Proto.Promises
             }
             else
             {
-                context.Post(_ =>
+                PostOrReport(context, _ =>
                 {
                     // In case this is executed from a background thread, catch the exception and report it instead of crashing the app.
                     try
@@ -92,9 +92,25 @@ namespace Proto.Promises
             }
             else
             {
-                context.Post(contextCallback, state);
+                PostOrReport(context, contextCallback, state);
             }
 #endif
+        }
+
+        // Post is the user's code, called from the library's code (e.g. while a promise is completing), so its exception must not escape into it.
+        // Instead, we report it and continue as if it posted, the same way the BCL's async method builders handle an exception from a foreign awaiter.
+        // The callback is not invoked.
+        internal static void PostOrReport(SynchronizationContext context, SendOrPostCallback callback, object state)
+        {
+            try
+            {
+                context.Post(callback, state);
+            }
+            catch (Exception e)
+            {
+                // The trace is where the callback was scheduled, which is still on the stack.
+                ReportUnhandledValue(e, CausalityTrace.CaptureInternal());
+            }
         }
 
 #if !PROTO_PROMISE_DEVELOPER_MODE
@@ -283,12 +299,20 @@ namespace Proto.Promises
             SynchronizationContext synchronizationContext = Promise.Config.ForegroundContext ?? Promise.Config.BackgroundContext;
             if (synchronizationContext != null)
             {
-                synchronizationContext.Post(throwCallback, exception);
+                try
+                {
+                    synchronizationContext.Post(throwCallback, exception);
+                    return;
+                }
+                catch (Exception e)
+                {
+                    // Reporting Post's exception would post to the same context again, and dropping the callback would lose the exception,
+                    // so we throw both on the thread pool, as if neither context was set.
+                    ThreadPool.QueueUserWorkItem(state => ((System.Runtime.ExceptionServices.ExceptionDispatchInfo) state).Throw(),
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e));
+                }
             }
-            else
-            {
-                ThreadPool.QueueUserWorkItem(throwCallback.Invoke, exception);
-            }
+            ThreadPool.QueueUserWorkItem(throwCallback.Invoke, exception);
         }
 
         [MethodImpl(InlineOption)]
