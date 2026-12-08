@@ -67,7 +67,7 @@ resource2.Dispose();
 The `PromiseAllResultsGroup` and `PromiseMergeResultsGroup` groups behave very similar to `PromiseAllGroup` and `PromiseMergeGroup`, except they yield a list/tuple of `ResultContainer`s instead of the raw type, and they won't be rejected with an `AggregateException` if any of the promises are rejected.
 
 ```cs
-var (googleResult, imageResult) = await PromiseMergeGroup.New(cancelationToken, out var groupCancelationToken)
+var (googleResult, imageResult) = await PromiseMergeResultsGroup.New(cancelationToken, out var groupCancelationToken)
     .Add(Download("http://www.google.com", groupCancelationToken))
     .Add(DownloadImage("http://www.example.com/image.jpg", groupCancelationToken))
     .WaitAsync();
